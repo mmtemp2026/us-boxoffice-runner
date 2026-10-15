@@ -1,0 +1,90 @@
+# Public orchestration only. The scraper and dashboard remain in the private repo.
+name: Collect US box-office data
+run-name: "US collection · ${{ inputs.movie_ids || 'due movie schedules' }}"
+on:
+  workflow_dispatch:
+    inputs:
+      movie_ids:
+        description: 'Registered movie IDs, comma-separated; blank runs all enabled movies'
+        type: string
+      dates:
+        description: 'Optional show dates separated by spaces (YYYY-MM-DD)'
+        type: string
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: us-boxoffice-collector
+  cancel-in-progress: false
+jobs:
+  collect:
+    if: github.event_name == 'workflow_dispatch' || vars.COLLECTION_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
+      R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
+      R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+      R2_PREFIX: ${{ vars.R2_PREFIX || 'boxoffice' }}
+      FANDANGO_AUTHORIZATION: ${{ secrets.FANDANGO_AUTHORIZATION }}
+      FANDANGO_SESSION_ID: ${{ secrets.FANDANGO_SESSION_ID }}
+      FANDANGO_AUTH_REFRESH_URL: ${{ secrets.FANDANGO_AUTH_REFRESH_URL }}
+      FANDANGO_AUTH_REFRESH_SECRET: ${{ secrets.FANDANGO_AUTH_REFRESH_SECRET }}
+      INPUT_MOVIE_IDS: ${{ inputs.movie_ids }}
+      INPUT_DATES: ${{ inputs.dates }}
+      SCHEDULED: ${{ github.event_name == 'schedule' }}
+    steps:
+      - name: Validate runtime configuration
+        shell: bash
+        run: |
+          missing=0
+          for name in R2_ACCOUNT_ID R2_ACCESS_KEY R2_SECRET_KEY R2_BUCKET_NAME; do
+            if [ -z "${!name}" ]; then echo "::error::$name is required"; missing=1; fi
+          done
+          exit "$missing"
+      - name: Checkout private application
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_SCRAPER_REPO }}
+          ssh-key: ${{ secrets.PRIVATE_REPO_SSH_KEY }}
+          ref: main
+          path: private-src
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install private collector
+        shell: bash
+        run: |
+          if ! python -m pip install --quiet ./private-src > "$RUNNER_TEMP/install.log" 2>&1; then
+            echo "::error::Collector installation failed. Detailed output is kept off public logs."
+            exit 1
+          fi
+      - name: Run managed movie jobs
+        working-directory: private-src
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, sys
+          args = [sys.executable, '-m', 'bo_scraper', 'managed-run']
+          if os.environ.get('INPUT_MOVIE_IDS'):
+              args += ['--movies', os.environ['INPUT_MOVIE_IDS']]
+          if os.environ.get('INPUT_DATES'):
+              args += ['--dates', *os.environ['INPUT_DATES'].split()]
+          if os.environ.get('SCHEDULED') == 'true':
+              args += ['--scheduled']
+          result = subprocess.run(args, capture_output=True, text=True)
+          for line in result.stdout.splitlines():
+              try:
+                  data = json.loads(line)
+              except (ValueError, TypeError):
+                  continue
+              if isinstance(data, dict) and 'runs' in data:
+                  print(json.dumps({'runs': [{'id': r.get('id'), 'movie_id': r.get('movie_id'), 'status': r.get('status')} for r in data['runs']]}))
+          if result.returncode:
+              print('::error::Collection incomplete. Inspect the private dashboard for progress and failed shows.')
+          raise SystemExit(result.returncode)
+          PY
