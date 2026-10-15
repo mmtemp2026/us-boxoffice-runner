@@ -1,0 +1,38 @@
+name: Verify private checkout
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_SCRAPER_REPO }}
+          ssh-key: ${{ secrets.PRIVATE_REPO_SSH_KEY }}
+          ref: main
+          path: private-src
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate private application without publishing source
+        working-directory: private-src
+        shell: bash
+        run: |
+          python - <<'PY'
+          import subprocess, sys
+          installed = subprocess.run([sys.executable, '-m', 'pip', 'install', '--quiet', '.'], capture_output=True, text=True)
+          if installed.returncode:
+              print('::error::Private application dependency installation failed.')
+              raise SystemExit(installed.returncode)
+          tested = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-q'], capture_output=True, text=True)
+          if tested.returncode:
+              print('::error::Private application checks failed. Inspect in the private repository.')
+          else:
+              print('Read-only private checkout and application checks passed. No source artifacts were published.')
+          raise SystemExit(tested.returncode)
+          PY
