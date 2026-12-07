@@ -16,6 +16,8 @@ Repository secrets:
 - Optional `FANDANGO_AUTH_REFRESH_URL` and `FANDANGO_AUTH_REFRESH_SECRET`.
 
 Optional repository variable `R2_PREFIX` defaults to `boxoffice`.
+Repository variable `PUBLIC_R2_BUCKET_NAME` (the website's bucket) enables the
+public website exports; `PUBLIC_R2_PREFIX` defaults to `usa/v1`.
 After runtime secrets are configured, set repository variable `COLLECTION_ENABLED`
 to `true`. Until then the scheduled job is skipped. Manual workflow runs are
 available independently and validate required R2 configuration before checkout.
@@ -27,6 +29,9 @@ IDs separated by commas and optional show dates separated by spaces. Empty movie
 IDs run all enabled movies from the central registry managed by the private
 dashboard. The dashboard can dispatch this workflow with a token scoped to this
 repository and Actions write permission.
+
+Each run plans one parallel job per movie and show date (up to six at once),
+then a finish job closes schedule leases and rebuilds the website index.
 
 The schedule checks for due movie jobs every 15 minutes, offset from the hour.
 Each movie has its own enabled flag, run times and timezone in the central R2

@@ -14,24 +14,27 @@ on:
     - cron: '7,22,37,52 * * * *'
 permissions:
   contents: read
-concurrency:
-  group: us-boxoffice-collector
-  cancel-in-progress: false
+env:
+  R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+  R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
+  R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
+  R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+  R2_PREFIX: ${{ vars.R2_PREFIX || 'boxoffice' }}
+  PUBLIC_R2_BUCKET_NAME: ${{ vars.PUBLIC_R2_BUCKET_NAME }}
+  PUBLIC_R2_PREFIX: ${{ vars.PUBLIC_R2_PREFIX || 'usa/v1' }}
 jobs:
-  collect:
+  # Claims due schedule slots and splits every movie into one job per show date.
+  plan:
     if: github.event_name == 'workflow_dispatch' || vars.COLLECTION_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 15
+    concurrency:
+      group: us-boxoffice-planner
+      cancel-in-progress: false
+    outputs:
+      items: ${{ steps.plan.outputs.items }}
+      count: ${{ steps.plan.outputs.count }}
     env:
-      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-      R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
-      R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
-      R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
-      R2_PREFIX: ${{ vars.R2_PREFIX || 'boxoffice' }}
-      FANDANGO_AUTHORIZATION: ${{ secrets.FANDANGO_AUTHORIZATION }}
-      FANDANGO_SESSION_ID: ${{ secrets.FANDANGO_SESSION_ID }}
-      FANDANGO_AUTH_REFRESH_URL: ${{ secrets.FANDANGO_AUTH_REFRESH_URL }}
-      FANDANGO_AUTH_REFRESH_SECRET: ${{ secrets.FANDANGO_AUTH_REFRESH_SECRET }}
       INPUT_MOVIE_IDS: ${{ inputs.movie_ids }}
       INPUT_DATES: ${{ inputs.dates }}
       SCHEDULED: ${{ github.event_name == 'schedule' }}
@@ -56,6 +59,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: private-src/pyproject.toml
       - name: Install private collector
         shell: bash
         run: |
@@ -63,19 +68,75 @@ jobs:
             echo "::error::Collector installation failed. Detailed output is kept off public logs."
             exit 1
           fi
-      - name: Run managed movie jobs
+      - name: Plan movie and date jobs
+        id: plan
         working-directory: private-src
         shell: bash
         run: |
           python - <<'PY'
           import json, os, subprocess, sys
-          args = [sys.executable, '-m', 'bo_scraper', 'managed-run']
+          args = [sys.executable, '-m', 'bo_scraper', 'plan']
           if os.environ.get('INPUT_MOVIE_IDS'):
-              args += ['--movies', os.environ['INPUT_MOVIE_IDS']]
+              args += ['--movies', os.environ['INPUT_MOVIE_IDS'].replace(' ', '')]
           if os.environ.get('INPUT_DATES'):
               args += ['--dates', *os.environ['INPUT_DATES'].split()]
           if os.environ.get('SCHEDULED') == 'true':
               args += ['--scheduled']
+          result = subprocess.run(args, capture_output=True, text=True)
+          if result.returncode:
+              print('::error::Planning failed. Inspect the private dashboard.')
+              raise SystemExit(result.returncode)
+          items = json.loads(result.stdout.strip().splitlines()[-1])['items']
+          print(json.dumps([{k: i[k] for k in ('movie_id', 'date')} for i in items]))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f"items={json.dumps(items)}\ncount={len(items)}\n")
+          PY
+
+  # One runner (and one egress IP) per movie and date, in parallel.
+  collect:
+    needs: plan
+    if: needs.plan.outputs.count != '0' && needs.plan.outputs.count != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        item: ${{ fromJSON(needs.plan.outputs.items) }}
+    name: collect ${{ matrix.item.movie_id }} ${{ matrix.item.date }}
+    env:
+      ITEM_MOVIE: ${{ matrix.item.movie_id }}
+      ITEM_DATE: ${{ matrix.item.date }}
+      ITEM_GROUP: ${{ matrix.item.group }}
+    steps:
+      - name: Checkout private application
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_SCRAPER_REPO }}
+          ssh-key: ${{ secrets.PRIVATE_REPO_SSH_KEY }}
+          ref: main
+          path: private-src
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: private-src/pyproject.toml
+      - name: Install private collector
+        shell: bash
+        run: |
+          if ! python -m pip install --quiet ./private-src > "$RUNNER_TEMP/install.log" 2>&1; then
+            echo "::error::Collector installation failed. Detailed output is kept off public logs."
+            exit 1
+          fi
+      - name: Collect show date
+        working-directory: private-src
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, sys
+          args = [sys.executable, '-m', 'bo_scraper', 'run-item', '--movie', os.environ['ITEM_MOVIE'], '--date', os.environ['ITEM_DATE'], '--group', os.environ['ITEM_GROUP']]
           result = subprocess.run(args, capture_output=True, text=True)
           for line in result.stdout.splitlines():
               try:
@@ -88,3 +149,43 @@ jobs:
               print('::error::Collection incomplete. Inspect the private dashboard for progress and failed shows.')
           raise SystemExit(result.returncode)
           PY
+
+  # Closes schedule leases and rebuilds the website index, even after partial runs.
+  finish:
+    needs: [plan, collect]
+    if: always() && needs.plan.outputs.count != '0' && needs.plan.outputs.count != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ITEMS: ${{ needs.plan.outputs.items }}
+    steps:
+      - name: Checkout private application
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_SCRAPER_REPO }}
+          ssh-key: ${{ secrets.PRIVATE_REPO_SSH_KEY }}
+          ref: main
+          path: private-src
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: private-src/pyproject.toml
+      - name: Install private collector
+        shell: bash
+        run: |
+          if ! python -m pip install --quiet ./private-src > "$RUNNER_TEMP/install.log" 2>&1; then
+            echo "::error::Collector installation failed. Detailed output is kept off public logs."
+            exit 1
+          fi
+      - name: Close leases and publish website index
+        working-directory: private-src
+        shell: bash
+        run: |
+          if ! python -m bo_scraper finish --items "$ITEMS" > "$RUNNER_TEMP/finish.log" 2>&1; then
+            echo "::error::Finishing failed. Inspect the private dashboard."
+            exit 1
+          fi
+          tail -n 1 "$RUNNER_TEMP/finish.log"
