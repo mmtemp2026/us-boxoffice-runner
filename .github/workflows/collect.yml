@@ -110,7 +110,7 @@ jobs:
       max-parallel: 6
       matrix:
         item: ${{ fromJSON(needs.plan.outputs.items) }}
-    name: ${{ matrix.item.kind || 'collect' }} ${{ matrix.item.movie_id }} ${{ matrix.item.date }}${{ matrix.item.kind == 'repair' && format(' #{0}', matrix.item.chunk) || '' }}
+    name: "${{ matrix.item.kind || 'collect' }} ${{ matrix.item.movie_id }} ${{ matrix.item.date }}${{ matrix.item.kind == 'repair' && format(' part {0}', matrix.item.chunk) || '' }}"
     env:
       ITEM_MOVIE: ${{ matrix.item.movie_id }}
       ITEM_DATE: ${{ matrix.item.date }}
