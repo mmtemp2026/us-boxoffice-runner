@@ -1,6 +1,6 @@
 # Public orchestration only. The scraper and dashboard remain in the private repo.
 name: Collect US box-office data
-run-name: "US collection · ${{ inputs.movie_ids || 'due movie schedules' }}"
+run-name: "US collection · ${{ inputs.scheduled && 'due movie schedules' || inputs.movie_ids || 'due movie schedules' }}"
 on:
   workflow_dispatch:
     inputs:
@@ -10,6 +10,10 @@ on:
       dates:
         description: 'Optional show dates separated by spaces (YYYY-MM-DD)'
         type: string
+      scheduled:
+        description: 'Run due schedules and repairs (used by the external 15-minute trigger)'
+        type: boolean
+        default: false
   schedule:
     - cron: '7,22,37,52 * * * *'
 permissions:
@@ -25,7 +29,9 @@ env:
 jobs:
   # Claims due schedule slots and splits every movie into one job per show date.
   plan:
-    if: github.event_name == 'workflow_dispatch' || vars.COLLECTION_ENABLED == 'true'
+    # GitHub's own cron fires only a few times a day, so an external trigger
+    # dispatches scheduled ticks; both are gated by COLLECTION_ENABLED.
+    if: (github.event_name == 'workflow_dispatch' && !inputs.scheduled) || vars.COLLECTION_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -37,7 +43,7 @@ jobs:
     env:
       INPUT_MOVIE_IDS: ${{ inputs.movie_ids }}
       INPUT_DATES: ${{ inputs.dates }}
-      SCHEDULED: ${{ github.event_name == 'schedule' }}
+      SCHEDULED: ${{ github.event_name == 'schedule' || inputs.scheduled == true }}
     steps:
       - name: Validate runtime configuration
         shell: bash
