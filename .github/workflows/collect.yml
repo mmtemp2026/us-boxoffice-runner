@@ -87,12 +87,13 @@ jobs:
               print('::error::Planning failed. Inspect the private dashboard.')
               raise SystemExit(result.returncode)
           items = json.loads(result.stdout.strip().splitlines()[-1])['items']
-          print(json.dumps([{k: i[k] for k in ('movie_id', 'date')} for i in items]))
+          print(json.dumps([{k: i[k] for k in ('movie_id', 'date', 'kind', 'chunk') if k in i} for i in items]))
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write(f"items={json.dumps(items)}\ncount={len(items)}\n")
           PY
 
-  # One runner (and one egress IP) per movie and date, in parallel.
+  # One runner (and one egress IP) per movie and date, in parallel. Delayed
+  # repairs of edge-blocked shows arrive here as chunks on fresh runners.
   collect:
     needs: plan
     if: needs.plan.outputs.count != '0' && needs.plan.outputs.count != ''
@@ -103,11 +104,14 @@ jobs:
       max-parallel: 6
       matrix:
         item: ${{ fromJSON(needs.plan.outputs.items) }}
-    name: collect ${{ matrix.item.movie_id }} ${{ matrix.item.date }}
+    name: ${{ matrix.item.kind || 'collect' }} ${{ matrix.item.movie_id }} ${{ matrix.item.date }}${{ matrix.item.kind == 'repair' && format(' #{0}', matrix.item.chunk) || '' }}
     env:
       ITEM_MOVIE: ${{ matrix.item.movie_id }}
       ITEM_DATE: ${{ matrix.item.date }}
       ITEM_GROUP: ${{ matrix.item.group }}
+      ITEM_KIND: ${{ matrix.item.kind || 'collect' }}
+      ITEM_CHUNK: ${{ matrix.item.chunk || 0 }}
+      ITEM_CHUNKS: ${{ matrix.item.chunks || 1 }}
     steps:
       - name: Checkout private application
         uses: actions/checkout@v4
@@ -136,7 +140,7 @@ jobs:
         run: |
           python - <<'PY'
           import json, os, subprocess, sys
-          args = [sys.executable, '-m', 'bo_scraper', 'run-item', '--movie', os.environ['ITEM_MOVIE'], '--date', os.environ['ITEM_DATE'], '--group', os.environ['ITEM_GROUP']]
+          args = [sys.executable, '-m', 'bo_scraper', 'run-item', '--movie', os.environ['ITEM_MOVIE'], '--date', os.environ['ITEM_DATE'], '--group', os.environ['ITEM_GROUP'], '--kind', os.environ['ITEM_KIND'], '--chunk', os.environ['ITEM_CHUNK'], '--chunks', os.environ['ITEM_CHUNKS']]
           result = subprocess.run(args, capture_output=True, text=True)
           for line in result.stdout.splitlines():
               try:
