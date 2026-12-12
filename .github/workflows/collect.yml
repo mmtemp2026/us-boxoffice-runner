@@ -104,7 +104,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.count != '0' && needs.plan.outputs.count != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    # Release-week dates exceed 50k shows; GitHub's hard limit is 360.
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       max-parallel: 6
