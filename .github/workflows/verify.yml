@@ -12,6 +12,8 @@ jobs:
         with:
           repository: ${{ secrets.PRIVATE_SCRAPER_REPO }}
           ssh-key: ${{ secrets.PRIVATE_REPO_SSH_KEY }}
+          # Without a deploy key, a read-only token for the private repo works too.
+          token: ${{ secrets.PRIVATE_REPO_READ_TOKEN || github.token }}
           ref: main
           path: private-src
           persist-credentials: false
