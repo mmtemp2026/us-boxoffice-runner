@@ -170,7 +170,9 @@ jobs:
     needs: [plan, collect]
     if: always() && needs.plan.outputs.count != '0' && needs.plan.outputs.count != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Merging repairs into 50k-show documents and rebuilding the website index
+    # outgrew 15 minutes.
+    timeout-minutes: 90
     env:
       ITEMS: ${{ needs.plan.outputs.items }}
     steps:
