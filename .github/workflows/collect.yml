@@ -1,6 +1,6 @@
 # Public orchestration only. The scraper and dashboard remain in the private repo.
 name: Collect US box-office data
-run-name: "US collection · ${{ inputs.scheduled && 'due movie schedules' || inputs.movie_ids || 'due movie schedules' }}"
+run-name: "US collection Â· ${{ inputs.scheduled && 'due movie schedules' || inputs.movie_ids || 'due movie schedules' }}"
 on:
   workflow_dispatch:
     inputs:
@@ -111,7 +111,7 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      max-parallel: 10
+      max-parallel: 4
       matrix:
         item: ${{ fromJSON(needs.plan.outputs.items) }}
     name: "${{ matrix.item.kind || 'collect' }} ${{ matrix.item.movie_id }} ${{ matrix.item.date }}${{ matrix.item.kind == 'repair' && format(' part {0}', matrix.item.chunk) || '' }}"
