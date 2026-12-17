@@ -1,6 +1,6 @@
 # Public orchestration only. The scraper and dashboard remain in the private repo.
 name: Collect US box-office data
-run-name: "US collection · ${{ inputs.scheduled && 'due movie schedules' || inputs.movie_ids || 'due movie schedules' }}"
+run-name: "${{ inputs.lane == 'indian' && 'Indian films' || inputs.lane == 'hollywood' && 'Hollywood films' || 'US collection' }} · ${{ inputs.scheduled && 'due movie schedules' || inputs.movie_ids || 'due movie schedules' }}"
 on:
   workflow_dispatch:
     inputs:
@@ -14,6 +14,10 @@ on:
         description: 'Run due schedules and repairs (used by the external 15-minute trigger)'
         type: boolean
         default: false
+      lane:
+        description: 'Scheduled ticks only: indian or hollywood; blank plans both together'
+        type: string
+        default: ''
   schedule:
     - cron: '7,22,37,52 * * * *'
 permissions:
@@ -36,7 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
-      group: us-boxoffice-planner
+      group: us-boxoffice-planner-${{ inputs.lane || 'all' }}
       cancel-in-progress: false
     outputs:
       items: ${{ steps.plan.outputs.items }}
@@ -44,6 +48,7 @@ jobs:
     env:
       INPUT_MOVIE_IDS: ${{ inputs.movie_ids }}
       INPUT_DATES: ${{ inputs.dates }}
+      LANE: ${{ inputs.lane }}
       SCHEDULED: ${{ github.event_name == 'schedule' || inputs.scheduled == true }}
     steps:
       - name: Validate runtime configuration
@@ -91,6 +96,8 @@ jobs:
               args += ['--dates', *os.environ['INPUT_DATES'].split()]
           if os.environ.get('SCHEDULED') == 'true':
               args += ['--scheduled']
+              if os.environ.get('LANE'):
+                  args += ['--lane', os.environ['LANE']]
           result = subprocess.run(args, capture_output=True, text=True)
           if result.returncode:
               print('::error::Planning failed. Inspect the private dashboard.')
